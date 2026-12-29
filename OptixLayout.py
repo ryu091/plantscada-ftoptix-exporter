@@ -322,6 +322,14 @@ def folder_layout(root):
                 note='Offline presentation only; source DataType decisions retained, not validated. Live binding not tested.')
 
 
+def name_under_folder(name, folder):
+    for separator in ('_', '.'):
+        start = folder + separator
+        if folder and name.startswith(start) and len(name) > len(start):
+            return name[len(start):]
+    return name
+
+
 def direct_parameters(root, prefix):
     """Flatten nested leaf tag containers, retaining top-level and # group folders.
 
@@ -411,6 +419,33 @@ def direct_parameters(root, prefix):
     for k in removed:
         root.remove(nodes[k])
     retained = {k: e for k, e in nodes.items() if k not in removed}
+    # Remove the enclosing folder's redundant prefix only from variable names.
+    proposed = {}
+    counts = {}
+    for k, e in retained.items():
+        parent = reparented.get(k, parents.get(k))
+        original = e.get('BrowseName', '')
+        shortened = original
+        if e.tag == Q + 'UAVariable' and parent in retained:
+            namespace, name = original.split(':', 1)
+            folder = retained[parent].get('BrowseName', '').split(':', 1)[-1]
+            shortened = namespace + ':' + name_under_folder(name, folder)
+        proposed[k] = shortened
+        identity = parent, shortened
+        counts[identity] = counts.get(identity, 0) + 1
+    # Keep original names on collisions instead of producing duplicate siblings.
+    original_names = {(reparented.get(k, parents.get(k)), e.get('BrowseName')): k for k, e in retained.items()}
+    for k, e in retained.items():
+        parent = reparented.get(k, parents.get(k))
+        shortened = proposed[k]
+        if (shortened == e.get('BrowseName') or counts[parent, shortened] != 1
+                or original_names.get((parent, shortened), k) != k):
+            continue
+        folder = retained[parent].get('BrowseName', '').split(':', 1)[-1]
+        e.set('BrowseName', shortened)
+        for display in e.findall(Q + 'DisplayName'):
+            if display.text:
+                display.text = name_under_folder(display.text, folder)
     for k, e in retained.items():
         for value in [*(value for nested in e.iter() for value in nested.attrib.values()),
                       *(r.text for r in references(e))]:

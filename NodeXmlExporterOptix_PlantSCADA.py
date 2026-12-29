@@ -2,27 +2,29 @@
 """Resumable, secure BrowseProvider exporter for AVEVA Plant SCADA."""
 import argparse
 import asyncio
+import datetime as dt
 import logging
+import socket
 from pathlib import Path
 import sys
 import xml.etree.ElementTree as ET
 
 from asyncua import Client, ua, __version__ as asyncua_version
+from asyncua.crypto.security_policies import SecurityPolicyBasic256Sha256
 from cryptography import x509
-from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
-from NodeXmlExporterOptix_PlantSCADA_v2 import NodeXMLExporter as LegacyExporter
 from MetadataCache import MetadataCache
 from ResumeState import ResumeStore, SCHEMA, VERSION, digest, encode, merge_chunks
-from UaExportServices import browse_many, ChunkClient, ReadBatchPolicy
+from UaExportServices import FORBIDDEN, ChunkClient, ReadBatchPolicy, browse_many, local_id
 from XmlExporterOptix import XmlExporter
 from SessionBrowseRestore import SessionBrowseRestore, RestoredSession
 
 LOG = logging.getLogger('plantscada_export')
 PLANT_URI = 'PlantSCADA.OPCUA.Browse'
-FORBIDDEN = {ua.NodeId(i).to_string() for i in
-             (ua.ObjectIds.RootFolder, ua.ObjectIds.ObjectsFolder, ua.ObjectIds.Server,
-              ua.ObjectIds.TypesFolder, ua.ObjectIds.ViewsFolder)}
+
 
 
 def namespace_index(table):
@@ -31,21 +33,16 @@ def namespace_index(table):
     return table.index(PLANT_URI)
 
 
-def local_id(nodeid):
-    if getattr(nodeid, 'ServerIndex', 0) or getattr(nodeid, 'NamespaceUri', None):
-        raise ValueError(f'Remote/URI ExpandedNodeId cannot be traversed safely: {nodeid}')
-    return ua.NodeId(nodeid.Identifier, nodeid.NamespaceIndex, nodeid.NodeIdType).to_string()
-
-
 def branch_signature(refs):
     rows = sorted((local_id(r.NodeId), r.ReferenceTypeId.to_string(), r.BrowseName.to_string(),
                    int(r.NodeClass), r.IsForward) for r in refs)
     return digest(encode(rows))
 
 
-class NodeXMLExporter(LegacyExporter):
+class NodeXMLExporter:
     def __init__(self, args, store):
-        super().__init__()
+        self.client = None
+        self.logger = LOG
         self.args = args
         self.store = store
         self.state = None
@@ -58,10 +55,170 @@ class NodeXMLExporter(LegacyExporter):
         self.export_workers = args.export_workers or min(args.browse_workers, 12)
         self.read_policy = ReadBatchPolicy(args.read_batch_size)
 
+    @staticmethod
+    def _default_certificate_paths(cert_dir):
+        cert_dir = Path(cert_dir).resolve()
+        return (
+            cert_dir / "NodeXmlExporterOptix.der",
+            cert_dir / "NodeXmlExporterOptix.pem",
+        )
+
+    @staticmethod
+    def _create_client_certificate(cert_path, key_path, application_uri):
+        """
+        Create a persistent OPC UA application-instance certificate and private key.
+
+        The same certificate/key pair is reused on later runs so Plant SCADA only
+        needs to trust the exporter once.
+        """
+        cert_path = Path(cert_path)
+        key_path = Path(key_path)
+
+        if cert_path.exists() and key_path.exists():
+            return False
+
+        cert_path.parent.mkdir(parents=True, exist_ok=True)
+        key_path.parent.mkdir(parents=True, exist_ok=True)
+
+        hostname = socket.gethostname()
+
+        private_key = rsa.generate_private_key(
+            public_exponent=65537,
+            key_size=2048,
+        )
+
+        subject = issuer = x509.Name(
+            [
+                x509.NameAttribute(
+                    NameOID.COMMON_NAME,
+                    f"NodeXmlExporterOptix@{hostname}",
+                ),
+                x509.NameAttribute(
+                    NameOID.ORGANIZATION_NAME,
+                    "NodeXmlExporterOptix",
+                ),
+            ]
+        )
+
+        now = dt.datetime.now(dt.timezone.utc)
+
+        certificate = (
+            x509.CertificateBuilder()
+            .subject_name(subject)
+            .issuer_name(issuer)
+            .public_key(private_key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - dt.timedelta(minutes=5))
+            .not_valid_after(now + dt.timedelta(days=3650))
+            .add_extension(
+                x509.SubjectAlternativeName(
+                    [
+                        x509.UniformResourceIdentifier(application_uri),
+                        x509.DNSName(hostname),
+                    ]
+                ),
+                critical=False,
+            )
+            .add_extension(
+                x509.BasicConstraints(ca=False, path_length=None),
+                critical=True,
+            )
+            .add_extension(
+                x509.KeyUsage(
+                    digital_signature=True,
+                    content_commitment=True,
+                    key_encipherment=True,
+                    data_encipherment=True,
+                    key_agreement=False,
+                    key_cert_sign=False,
+                    crl_sign=False,
+                    encipher_only=None,
+                    decipher_only=None,
+                ),
+                critical=True,
+            )
+            .add_extension(
+                x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH]),
+                critical=False,
+            )
+            .sign(private_key, hashes.SHA256())
+        )
+
+        key_path.write_bytes(
+            private_key.private_bytes(
+                encoding=serialization.Encoding.PEM,
+                format=serialization.PrivateFormat.PKCS8,
+                encryption_algorithm=serialization.NoEncryption(),
+            )
+        )
+
+        cert_path.write_bytes(
+            certificate.public_bytes(serialization.Encoding.DER)
+        )
+
+        return True
+
+    async def _configure_security(self, cert_dir):
+        endpoints = await self.client.connect_and_get_server_endpoints()
+
+        policy_uri = SecurityPolicyBasic256Sha256.URI
+        secure_endpoint = next(
+            (
+                endpoint
+                for endpoint in endpoints
+                if endpoint.SecurityPolicyUri == policy_uri
+                and endpoint.SecurityMode == ua.MessageSecurityMode.SignAndEncrypt
+            ),
+            None,
+        )
+
+        if secure_endpoint is None:
+            available = sorted({f"{ep.SecurityPolicyUri} / {ep.SecurityMode}" for ep in endpoints})
+            raise RuntimeError(
+                "Plant SCADA did not advertise a Basic256Sha256 / SignAndEncrypt endpoint.\n"
+                "Advertised endpoints:\n  " + "\n  ".join(available)
+            )
+
+        hostname = socket.gethostname()
+        application_uri = f"urn:{hostname}:NodeXmlExporterOptix"
+        self.client.application_uri = application_uri
+        self.client.name = "NodeXmlExporterOptix"
+        self.client.description = "NodeXmlExporterOptix"
+
+        cert_path, key_path = self._certificate_paths(cert_dir)
+
+        created = self._create_client_certificate(
+            cert_path,
+            key_path,
+            application_uri,
+        )
+
+        if created:
+            self.logger.warning("Created OPC UA client certificate:")
+            self.logger.warning("  Certificate: %s", cert_path)
+            self.logger.warning("  Private key:  %s", key_path)
+            self.logger.warning(
+                "Plant SCADA may reject the first secure connection until "
+                "this certificate is trusted."
+            )
+
+        self.logger.info(
+            "Using OPC UA security: Basic256Sha256 / SignAndEncrypt"
+        )
+
+        # server_certificate is intentionally omitted.
+        # asyncua discovers the server certificate from GetEndpoints.
+        await self.client.set_security(
+            SecurityPolicyBasic256Sha256,
+            certificate=str(cert_path),
+            private_key=str(key_path),
+            mode=ua.MessageSecurityMode.SignAndEncrypt,
+        )
+
     def _certificate_paths(self, cert_dir):
         if self.selected_cert:
             return self.selected_cert
-        return super()._certificate_paths(cert_dir)
+        return self._default_certificate_paths(cert_dir)
 
     async def connect(self):
         args = self.args
@@ -76,7 +233,7 @@ class NodeXMLExporter(LegacyExporter):
             if not all(p.is_file() for p in self.selected_cert):
                 raise ValueError('Explicit certificate and private key must both exist')
         else:
-            standard = super()._certificate_paths(args.cert_dir)
+            standard = self._default_certificate_paths(args.cert_dir)
             common = (Path('rcc_ftoptix_common_client.der').resolve(),
                       Path('rcc_ftoptix_common_client.pem').resolve())
             self.selected_cert = standard
@@ -87,8 +244,7 @@ class NodeXMLExporter(LegacyExporter):
             raise ValueError('Only one certificate/key file exists; refusing to replace a trusted identity')
         if cert.exists():
             self.validate_certificate(cert, key)
-        # Preserve v2 generation/discovery/set_security; auto now requires encryption.
-        await self._configure_security('basic256sha256', args.cert_dir)
+        await self._configure_security(args.cert_dir)
         certificate = self.validate_certificate(cert, key)
         self.client.application_uri = certificate.extensions.get_extension_for_class(
             x509.SubjectAlternativeName).value.get_values_for_type(x509.UniformResourceIdentifier)[0]

@@ -103,6 +103,62 @@ class NodeXMLExporter:
         self.logger.info("\tTOTAL in namespace: %d" % len(self.nodes))
 
 
+async def export_kepserver_selection(client, selections, path, namespace, progress):
+    """Use the original command's sequential, best-effort XML export."""
+    from io import BytesIO
+    from asyncua import ua
+    from OptixLayout import HIERARCHICAL
+    from ResumeState import atomic_write
+    from UaExportServices import FORBIDDEN, local_id
+
+    objects = ua.NodeId(ua.ObjectIds.ObjectsFolder).to_string()
+    containers = (ua.NodeClass.Object, ua.NodeClass.View)
+    pending = [(client.get_node(ref.NodeId), ref.NodeClass in containers) for ref in reversed(selections)]
+    seen = set()
+    nodes = []
+    while pending:
+        node, descend = pending.pop()
+        key = local_id(node.nodeid)
+        if key in seen or key in FORBIDDEN - {objects}:
+            continue
+        seen.add(key)
+        if node.nodeid.NamespaceIndex == namespace:
+            nodes.append(node)
+        if len(seen) == 1 or len(seen) % 25 == 0:
+            progress(f'KEPServer · Discovered {len(seen):,} nodes ({len(nodes):,} in namespace {namespace})…')
+        if descend:
+            children = await node.get_children(refs=ua.ObjectIds.HierarchicalReferences)
+            pending.extend((child, True) for child in reversed(children))
+    if not nodes:
+        raise ValueError(f'No selected nodes belong to server namespace {namespace}.')
+    progress('KEPServer · Inspecting XML namespaces…')
+    writer = XmlExporter(client, progress_callback=lambda index: progress(
+        'KEPServer · Writing node metadata', index + 1, len(nodes)))
+    await writer.build_etree(nodes)
+    root = writer.etree.getroot()
+    exported = {node.get('NodeId') for node in root if node.get('NodeId')}
+    if not exported:
+        raise ValueError('KEPServer XML export could not write any nodes. Check PowerShell for the read errors.')
+    # A selected branch can have a parent outside the file. Leave those roots importable.
+    aliases = {name: nodeid.to_string() for nodeid, name in writer.aliases.items()}
+    for node in root:
+        parent = node.get('ParentNodeId')
+        if parent and parent not in exported and parent != objects:
+            node.attrib.pop('ParentNodeId')
+        refs = node.find('References')
+        if refs is not None:
+            for ref in list(refs):
+                kind = ref.get('ReferenceType')
+                if (aliases.get(kind, kind) in HIERARCHICAL and ref.get('IsForward') == 'false'
+                        and ref.text not in exported and ref.text != objects):
+                    refs.remove(ref)
+    progress('KEPServer · Saving XML…')
+    output = BytesIO()
+    await writer.write_xml(output)
+    progress('KEPServer · Saving XML…')
+    atomic_write(path, output.getvalue().replace(b'<Uri>KEPServerEX</Uri>', b'<Uri>KEPServerEnterprise</Uri>'))
+    return len(exported), len(writer.failed_nodes)
+
 async def main():
     parser = argparse.ArgumentParser(description="Export Node XML from OPC UA server")
     parser.add_argument('serverUrl', help='Complete URL of the OPC UA server', default="opc.tcp://localhost:16664")
@@ -122,6 +178,12 @@ async def main():
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "gui":
+        from TagBrowser import main as gui_main
+        sys.exit(gui_main(sys.argv[2:]))
+    if len(sys.argv) > 1 and sys.argv[1] == "yaml":
+        from FieldYamlExporter import main as yaml_main
+        sys.exit(yaml_main(sys.argv[2:]))
     if len(sys.argv) > 1 and sys.argv[1] == "format":
         from OptixLayout import main as format_main
         sys.exit(format_main(sys.argv[2:]))

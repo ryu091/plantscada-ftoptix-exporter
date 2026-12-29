@@ -31,6 +31,7 @@ class XmlExporter(xmlexporter.XmlExporter):
         self.progress_callback = progress_callback or (lambda progress: None)
         self.strict = strict
         self.namespace_array = namespace_array
+        self.failed_nodes = []
 
     def _node_to_string(self, nodeid):
         value = nodeid if isinstance(nodeid, ua.NodeId) else nodeid.nodeid
@@ -76,6 +77,7 @@ class XmlExporter(xmlexporter.XmlExporter):
             except Exception as e:
                 if self.strict:
                     raise
+                self.failed_nodes.append(node.nodeid.to_string())
                 self.logger.warning("Error building etree for node %s: %s", node, e)
                 traceback.print_exc()
 

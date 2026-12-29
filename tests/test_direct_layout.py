@@ -30,7 +30,7 @@ class DirectTests(unittest.TestCase):
         self.assertEqual(report['removed_tag_folders'], ['ns=1;s=tag'])
         self.assertEqual(report['variables'], 1)
         self.assertEqual(root[-1].get('NodeId'), 'ns=1;s=prop')
-        self.assertEqual(root[-1].get('BrowseName'), '1:G01_Tag.Item Access Rights')
+        self.assertEqual(root[-1].get('BrowseName'), '1:Tag.Item Access Rights')
         self.assertEqual(root[-1].get('DataType'), 'i=6')
         self.assertEqual(root[-2].find(Q+'References')[-1].text, 'ns=1;s=prop')
         self.assertEqual(root[-2].find(Q+'References')[-1].get('ReferenceType'), 'HasComponent')

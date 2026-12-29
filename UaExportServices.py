@@ -12,6 +12,17 @@ SESSION_FAILURES = {getattr(ua.StatusCodes, name) for name in (
     'BadCommunicationError', 'BadNodeIdUnknown')}
 
 
+FORBIDDEN = {ua.NodeId(i).to_string() for i in
+             (ua.ObjectIds.RootFolder, ua.ObjectIds.ObjectsFolder, ua.ObjectIds.Server,
+              ua.ObjectIds.TypesFolder, ua.ObjectIds.ViewsFolder)}
+
+
+def local_id(nodeid):
+    if getattr(nodeid, 'ServerIndex', 0) or getattr(nodeid, 'NamespaceUri', None):
+        raise ValueError(f'Remote/URI ExpandedNodeId cannot be traversed safely: {nodeid}')
+    return ua.NodeId(nodeid.Identifier, nodeid.NamespaceIndex, nodeid.NodeIdType).to_string()
+
+
 async def browse_many(session, nodeids, refs=ua.ObjectIds.HierarchicalReferences,
                       direction=ua.BrowseDirection.Forward):
     params = ua.BrowseParameters()
@@ -69,7 +80,7 @@ class ReadBatchPolicy:
         self.limit = limit
 
 
-async def read_many(session, pairs, batch_size=16, *, policy=None, label='attributes'):
+async def read_many(session, pairs, batch_size=16, *, policy=None, label='attributes', progress=None, save_batch=None):
     policy = policy if policy is not None else ReadBatchPolicy(batch_size)
     output = []
     offset = 0
@@ -118,9 +129,13 @@ async def read_many(session, pairs, batch_size=16, *, policy=None, label='attrib
             continue
         if len(values) != len(group):
             raise RuntimeError(f'Read response length mismatch ({detail})')
+        if save_batch is not None:
+            save_batch(group, values)
         output.extend(values)
         previous = offset
         offset += len(group)
+        if progress is not None:
+            progress(offset, len(pairs))
         if label is not None and (offset == len(pairs) or offset // 100 != previous // 100):
             LOG.info('Read %s progress: %d/%d attributes', label, offset, len(pairs))
     return output
@@ -180,7 +195,9 @@ class ChunkClient:
         datatype = payload.Value if payload is not None else None
         if (self.allow_bad_datatype and nodeid.NamespaceIndex == self.plant_namespace
                 and attr == ua.AttributeIds.DataType
-                and value.StatusCode.value in (ua.StatusCodes.BadDeviceFailure, ua.StatusCodes.Bad)
+                and (value.StatusCode.value in (ua.StatusCodes.BadDeviceFailure, ua.StatusCodes.Bad,
+                                               ua.StatusCodes.BadConfigurationError)
+                     or value.StatusCode.value & 0xC0000000 == 0x40000000)
                 and payload is not None and payload.VariantType == ua.VariantType.NodeId
                 and not payload.is_array and isinstance(datatype, ua.NodeId)
                 and datatype.NamespaceIndex == 0 and isinstance(datatype.Identifier, int)
@@ -212,7 +229,7 @@ class ChunkClient:
         if attr not in optional or value.StatusCode.value != ua.StatusCodes.BadAttributeIdInvalid:
             value.StatusCode.check()
 
-    async def prepare(self, ids, read_batch_size=16, browse_batch_size=1):
+    async def prepare(self, ids, read_batch_size=16, browse_batch_size=1, progress=None, *, attributes_only=False):
         if self.read_policy is None:
             self.read_policy = ReadBatchPolicy(read_batch_size)
         nodes = [self.get_node(key) for key in ids]
@@ -281,6 +298,8 @@ class ChunkClient:
                                        'node and chunk remain incomplete') from exc
             return dict(zip(attrs, values))
 
+        if progress is not None and pending:
+            progress('Reading XML metadata', 0, len(pending))
         for offset in range(0, len(pending), self.workers):
             group = pending[offset:offset + self.workers]
             results = await asyncio.gather(*(read_node(node, attrs) for node, attrs in group),
@@ -298,15 +317,24 @@ class ChunkClient:
             if errors:
                 raise errors[0]
             LOG.info('Chunk metadata saved: %d/%d nodes', min(offset + self.workers, len(pending)), len(pending))
+            if progress is not None:
+                progress('Reading XML metadata', min(offset + self.workers, len(pending)), len(pending))
+
+        if attributes_only:
+            return nodes
 
         pending_refs = []
         for node in nodes:
             key = node.nodeid.to_string()
+            if (key, ua.ObjectIds.References, ua.BrowseDirection.Both) in self.references:
+                continue
             saved = self._load(key, 'references')
             if saved is None:
                 pending_refs.append(node)
             else:
                 self.references[key, ua.ObjectIds.References, ua.BrowseDirection.Both] = saved
+        if progress is not None and pending_refs:
+            progress('Reading XML references', 0, len(pending_refs))
         for offset in range(0, len(pending_refs), self.workers * browse_batch_size):
             block = pending_refs[offset:offset + self.workers * browse_batch_size]
             groups = [block[i:i + browse_batch_size] for i in range(0, len(block), browse_batch_size)]
@@ -325,6 +353,8 @@ class ChunkClient:
             if errors:
                 raise errors[0]
             LOG.info('Chunk references saved: %d/%d nodes', offset + len(block), len(pending_refs))
+            if progress is not None:
+                progress('Reading XML references', offset + len(block), len(pending_refs))
 
         # A complete Both result already contains inverse references. Filtering
         # known hierarchical types preserves server ordering and avoids another
@@ -333,6 +363,8 @@ class ChunkClient:
         parent_records = []
         for node in nodes:
             key = node.nodeid.to_string()
+            if (key, ua.ObjectIds.HierarchicalReferences, ua.BrowseDirection.Inverse) in self.references:
+                continue
             saved = self._load(key, 'parents')
             if saved is None:
                 refs = self.references[key, ua.ObjectIds.References, ua.BrowseDirection.Both]
@@ -355,14 +387,19 @@ class ChunkClient:
             try:
                 return (await browse_many(self.client.uaclient, [node.nodeid],
                     ua.ObjectIds.HierarchicalReferences, ua.BrowseDirection.Inverse))[0]
-            except ua.uaerrors.BadInvalidArgument:
+            except (ua.uaerrors.BadInvalidArgument, ua.uaerrors.BadNotSupported) as exc:
                 key = node.nodeid.to_string()
                 if key not in self.parent_ids:
-                    raise
+                    raise ValueError(f'Inverse parent Browse failed for {key} ({type(exc).__name__}). '
+                                     'No parent was recorded during discovery.') from exc
+                LOG.info('Using discovered parent for %s after inverse Browse returned %s',
+                         key, type(exc).__name__)
                 reference = ua.ReferenceDescription()
                 reference.NodeId = ua.NodeId.from_string(self.parent_ids[key])
                 return [reference]
 
+        if progress is not None and pending_parents:
+            progress('Checking XML parents', 0, len(pending_parents))
         for offset in range(0, len(pending_parents), self.workers):
             group = pending_parents[offset:offset + self.workers]
             results = await asyncio.gather(*(read_parent(node) for node in group), return_exceptions=True)
@@ -377,5 +414,7 @@ class ChunkClient:
             self._save('parents', records)
             if errors:
                 raise errors[0]
+            if progress is not None:
+                progress('Checking XML parents', min(offset + self.workers, len(pending_parents)), len(pending_parents))
         LOG.info('Chunk ready: %d nodes; %d explicit parent queries', len(nodes), len(pending_parents))
         return nodes
