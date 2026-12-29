@@ -11,7 +11,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from OfflineOptix import export, field_type
-from PlantScadaOffline import ROOT, URI, catalogue, read_references
+from PlantScadaOffline import ROOT, URI, catalogue, choose_project, read_references
 
 
 def load_project(project, references, encoding, uri, progress):
@@ -182,8 +182,10 @@ class OfflineBrowser(ttk.Frame):
         self.controls()
 
     def choose(self, var):
-        folder = filedialog.askdirectory(parent=self, mustexist=True,
-                    title='Select project folder' if var is self.project else 'Select matching NodeSet folder')
+        if var is self.project:
+            folder = choose_project(self, var.get())
+        else:
+            folder = filedialog.askdirectory(parent=self, mustexist=True, title='Select matching NodeSet folder')
         if folder:
             var.set(folder)
             if var is self.project:

@@ -7,7 +7,7 @@ from unittest.mock import patch
 from xml.etree import ElementTree as ET
 
 from OfflineBrowser import write_selection
-from PlantScadaOffline import NS
+from PlantScadaOffline import NS, choose_project
 from TagBrowser import TagBrowser
 
 
@@ -24,6 +24,20 @@ class OfflineBrowserTests(unittest.TestCase):
                                                          ('South', 'Run')], 1)]
         self.data = dict(tags=self.tags, projects={'Plant': {}}, issues=[])
         self.snapshot = (self.data, None, {})
+
+    @patch('tkinter.filedialog.askdirectory', return_value='')
+    def test_project_picker_defaults(self, dialog):
+        with patch.dict('os.environ', {'ProgramData': str(self.root)}):
+            choose_project(None)
+            self.assertNotIn('initialdir', dialog.call_args.kwargs)
+            for version in ('2020 R2', '2023 R1', '2023 R2'):
+                installed = self.root / ('AVEVA Plant SCADA ' + version) / 'User'
+                installed.mkdir(parents=True)
+            choose_project(None)
+            self.assertEqual(dialog.call_args.kwargs['initialdir'], str(installed))
+            (self.project / 'variable.DBF').touch()
+            choose_project(None, str(self.project))
+            self.assertEqual(dialog.call_args.kwargs['initialdir'], str(self.root))
 
     def test_selected_draft_and_cancel(self):
         dest = self.root / 'output'

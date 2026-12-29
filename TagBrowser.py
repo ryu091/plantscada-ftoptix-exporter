@@ -523,6 +523,15 @@ class TagBrowser:
         self.progress = ('', None, None, monotonic(), monotonic(), 0)
         self.last_phase_eta = None
         window.title('Plant SCADA Tag Browser')
+        if window.tk.call('tk', 'windowingsystem') == 'win32':
+            try:
+                icon = Path(__file__).resolve().parent / 'branding' / 'ryu091.ico'
+                if not icon.is_file():
+                    icon = Path(__file__).resolve().with_suffix('.ico')
+                window.iconbitmap(default=str(icon))
+                window.iconbitmap(str(icon))
+            except tk.TclError as exc:
+                LOG.warning('Unable to load the Tag Browser icon: %s', exc)
         window.geometry('1010x690')
         window.minsize(760, 440)
         window.protocol('WM_DELETE_WINDOW', self.close)

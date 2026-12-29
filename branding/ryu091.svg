@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="256" height="256">
+  <title>ryu091 — JD</title>
+  <path fill="#0A1D36" d="M15 0 H49 Q64 0 64 15 V49 Q64 64 49 64 H15 Q0 64 0 49 V15 Q0 0 15 0Z"/>
+  <path fill="#38E5CF" d="M10 14 H29 V38 C29 54 5 54 5 38 V34 H13 V38 C13 43.5 21 43.5 21 38 V22 H10Z"/>
+  <path fill="#F4FAFF" fill-rule="evenodd" d="M33 14 H41 C65 14 65 50 41 50 H33Z M41 22 V42 C54 42 54 22 41 22Z"/>
+  <path fill="#38E5CF" d="M10 13 A5 5 0 1 1 10 23 A5 5 0 1 1 10 13Z"/>
+  <path fill="#0A1D36" d="M10 16 A2 2 0 1 1 10 20 A2 2 0 1 1 10 16Z"/>
+</svg>

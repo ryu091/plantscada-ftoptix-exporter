@@ -29,7 +29,7 @@ try {
         'LICENSE', 'README.md', 'MANIFEST.sha256.json', 'requirements.txt', 'requirements.lock.txt',
         'Clean_Exporter.bat', 'Launch_Exporter.bat', 'verify_install.py', 'NodeXmlExporterOptix.py',
         'NodeXmlExporterOptix_PlantSCADA.py',
-        'TagBrowser.py', 'GuiCheckpoint.py', 'FieldYamlExporter.py', 'MetadataCache.py',
+        'TagBrowser.py', 'TagBrowser.ico', 'branding', 'screenshots', 'GuiCheckpoint.py', 'FieldYamlExporter.py', 'MetadataCache.py',
         'OptixLayout.py', 'RawSnapshot.py', 'ResumeState.py', 'SessionBrowseRestore.py',
         'references', 'xml', 'offline-results', 'PlantScadaOffline.py', 'PlantScadaMapping.py',
         'OfflineOptix.py', 'OfflineBrowser.py', 'Export_Offline_Optix.bat',

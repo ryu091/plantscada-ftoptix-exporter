@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from datetime import datetime
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import struct
@@ -280,13 +281,30 @@ def read_references(tags, folder, uri, capture, verify=False, progress=None):
     return check
 
 
+def choose_project(parent, current=''):
+    """Start at the selected project's siblings or the newest installed project root."""
+    from tkinter import filedialog
+
+    options = {}
+    selected = Path(current.strip())
+    if current.strip() and selected.is_dir():
+        start = selected.parent if (selected / 'variable.DBF').is_file() else selected
+    else:
+        program_data = Path(os.environ.get('ProgramData', r'C:\ProgramData'))
+        roots = (p for p in program_data.glob('AVEVA Plant SCADA*/User') if p.is_dir())
+        start = max(roots, key=lambda p: tuple(map(int, re.findall(r'\d+', p.parent.name))), default=None)
+    if start is not None:
+        options['initialdir'] = str(start)
+    return filedialog.askdirectory(parent=parent, mustexist=True,
+                                   title='Select Plant SCADA project containing variable.DBF', **options)
+
+
 def select_folders(optix=False):
     from tkinter import Tk, filedialog, messagebox
     window = Tk()
     window.withdraw()
     try:
-        project = filedialog.askdirectory(parent=window, mustexist=True,
-                                          title='Select Plant SCADA project containing variable.DBF')
+        project = choose_project(window)
         if not project:
             return None
         if optix:

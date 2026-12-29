@@ -1,10 +1,22 @@
 # Plant SCADA to FactoryTalk Optix Exporter
 
+Browse live OPC UA servers or open a local AVEVA Plant SCADA project to export tags for FactoryTalk Optix.
+
+[Installation](#installation) · [Live browsing](#browse-and-export-a-selection) · [Offline XML export](#offline-ft-optix-xml)
+
+## Plant SCADA Tag Browser
+
+Both screenshots use fictional demo data. Select an image to view it at full size.
+
+| Live OPC UA | Offline Plant SCADA |
+| --- | --- |
+| [![Live OPC UA address space and connection settings](screenshots/live.png)](screenshots/live.png) | [![Offline project browser with an equipment folder selected](screenshots/offline.png)](screenshots/offline.png) |
+
 ## Browse and export offline in the desktop application
 
 1. Run **Launch_Exporter.bat** and open **Offline Plant SCADA**. The Live OPC UA
    tab retains its own selection and any existing connection.
-2. Browse to a project containing variable.DBF. The picker suggests
+2. Browse to a project containing variable.DBF. The picker opens in the newest detected AVEVA Plant SCADA User folder by default. The picker suggests
    `references/<project folder name>` when present. Check that the reference
    folder matches your project, or clear it for a draft. Select **Load Project**.
 3. Browse clusters and equipment, use Ctrl+F to search, and double-click a tag
